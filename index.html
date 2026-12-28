@@ -2,31 +2,6 @@
 <html lang="el"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>ANTAMA POS</title>
 <script src="https://cdn.jsdelivr.net/npm/qz-tray@2.2.5/qz-tray.js"></script>
-<script>
-// QZ Tray trusted signing: certificate is public; private key stays server-side.
-qz.security.setCertificatePromise(function(resolve, reject) {
-  fetch('/.netlify/functions/qz-certificate', { cache: 'no-store' })
-    .then(async function(response) {
-      if (!response.ok) throw new Error(await response.text());
-      resolve(await response.text());
-    })
-    .catch(reject);
-});
-qz.security.setSignatureAlgorithm('SHA512');
-qz.security.setSignaturePromise(function(toSign) {
-  return function(resolve, reject) {
-    fetch('/.netlify/functions/qz-sign', {
-      method: 'POST',
-      cache: 'no-store',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ request: toSign })
-    }).then(async function(response) {
-      if (!response.ok) throw new Error(await response.text());
-      resolve((await response.text()).trim());
-    }).catch(reject);
-  };
-});
-</script>
 <style>
 :root{color-scheme:dark;--bg:#111714;--panel:#1b2420;--olive:#a6a85b;--cream:#f3f0e5;--muted:#aab3a9}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--cream);font:16px system-ui}header{padding:16px 20px;background:#0b100d;color:var(--olive);font-size:24px;font-weight:800;letter-spacing:2px}
@@ -156,19 +131,19 @@ async function loadBusinessDayReports(){
 async function loadSelectedDayReport(){
  const id=$('businessDaySelect').value||selectedBusinessDayId;
  selectedBusinessDayId=id;
- if(!id){$('selectedDaySummary').textContent='Δεν υπάρχουν εμπορικές ημέρες.';$('productSalesReport').innerHTML='';return}
+ if(!id){selectedDaySales=[];$('selectedDaySummary').textContent='Δεν υπάρχουν εμπορικές ημέρες.';$('productSalesReport').innerHTML='';return}
  const day=businessDays.find(d=>d.id===id);
  if(!day)return;
  const ordersRes=await db.from('orders').select('id,total,status').eq('business_day_id',id);
- if(ordersRes.error){$('selectedDaySummary').textContent=ordersRes.error.message;return}
+ if(ordersRes.error){selectedDaySales=[];$('selectedDaySummary').textContent=ordersRes.error.message;return}
  const paid=(ordersRes.data||[]).filter(o=>o.status==='paid');
  const total=paid.reduce((sum,o)=>sum+Number(o.total||0),0);
  $('selectedDaySummary').innerHTML=`<b>${day.status==='open'?'Τρέχουσα ημέρα':'Κλεισμένη ημέρα'}</b><br>Πληρωμένες παραγγελίες: ${paid.length}<br>Σύνολο εισπράξεων: ${euro(total)}`;
  const sales=await db.rpc('antama_sales_by_product',{p_business_day_id:id});
  if(sales.error){selectedDaySales=[];$('productSalesReport').textContent='Σφάλμα αναφοράς προϊόντων: '+sales.error.message;return}
  selectedDaySales=(sales.data||[]).map(x=>({product_name:String(x.product_name||'Χωρίς όνομα'),quantity:Number(x.quantity||0),sales_total:Number(x.sales_total||0)}));
- const totalQty=selectedDaySales.reduce((s,x)=>s+x.quantity,0);
- const totalSales=selectedDaySales.reduce((s,x)=>s+x.sales_total,0);
+ const totalQty=selectedDaySales.reduce((sum,x)=>sum+x.quantity,0);
+ const totalSales=selectedDaySales.reduce((sum,x)=>sum+x.sales_total,0);
  $('productSalesReport').innerHTML='<h3>Πωλήσεις ανά προϊόν</h3>'+
   (selectedDaySales.map(x=>`<div class="row" style="justify-content:space-between;border-bottom:1px solid #354239;padding:6px 0"><span>${esc(x.product_name)} · ${x.quantity}</span><b>${euro(x.sales_total)}</b></div>`).join('')||'<p class="muted">Δεν υπάρχουν πληρωμένες πωλήσεις.</p>')+
   (selectedDaySales.length?`<div class="row" style="justify-content:space-between;padding:8px 0;font-weight:800"><span>ΣΥΝΟΛΟ · ${totalQty} τεμάχια</span><b>${euro(totalSales)}</b></div>`:'');
@@ -277,6 +252,20 @@ $('deletetable').onclick=async()=>{
  tableId=null;await loadAll();say('Το τραπέζι διαγράφηκε.')
 };
 
+// QZ Tray signed requests: certificate and signature are served by private Netlify Functions.
+let qzSecurityConfigured=false;
+function configureQZSecurity(){
+ if(qzSecurityConfigured || !window.qz) return;
+ qz.security.setCertificatePromise((resolve,reject)=>{
+   fetch('/.netlify/functions/qz-certificate',{cache:'no-store'}).then(r=>{if(!r.ok)throw new Error('Δεν φορτώθηκε το πιστοποιητικό QZ.');return r.text()}).then(resolve).catch(reject);
+ });
+ qz.security.setSignatureAlgorithm('SHA512');
+ qz.security.setSignaturePromise(toSign=>(resolve,reject)=>{
+   fetch('/.netlify/functions/qz-sign',{method:'POST',headers:{'Content-Type':'text/plain;charset=utf-8'},body:toSign,cache:'no-store'})
+    .then(r=>{if(!r.ok)throw new Error('Αποτυχία ψηφιακής υπογραφής QZ.');return r.text()}).then(resolve).catch(reject);
+ });
+ qzSecurityConfigured=true;
+}
 const PRINTER_HOST='192.168.1.17', PRINTER_PORT=9100;
 let lastSavedOrderForPrint=false;
 const stationTitle=s=>s==='grill'?'ΨΗΣΤΑΡΙΑ':'ΚΟΥΖΙΝΑ';
@@ -365,13 +354,13 @@ async function processRemoteOrder(orderId){
 }
 async function ensureQZ(){
  if(!window.qz) throw new Error('Δεν φορτώθηκε το QZ Tray. Έλεγξε τη σύνδεση internet.');
+ configureQZSecurity();
  if(!qz.websocket.isActive()) await qz.websocket.connect();
 }
 async function sendRasterTicket(config,title,items,withPrices=false){
  const base64=await ticketRasterBase64(title,items,withPrices);
  await qz.print(config,[{type:'raw',format:'command',flavor:'base64',data:base64}]);
 }
-
 async function dailyReportRasterBase64(day,sales){
  const width=576,margin=24,contentWidth=width-margin*2;
  const canvas=document.createElement('canvas'),ctx=canvas.getContext('2d');
