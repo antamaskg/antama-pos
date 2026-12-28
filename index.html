@@ -1,0 +1,503 @@
+<!doctype html>
+<html lang="el"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ANTAMA POS</title>
+<script src="https://cdn.jsdelivr.net/npm/qz-tray@2.2.5/qz-tray.js"></script>
+<script>
+// QZ Tray trusted signing: certificate is public; private key stays server-side.
+qz.security.setCertificatePromise(function(resolve, reject) {
+  fetch('/.netlify/functions/qz-certificate', { cache: 'no-store' })
+    .then(async function(response) {
+      if (!response.ok) throw new Error(await response.text());
+      resolve(await response.text());
+    })
+    .catch(reject);
+});
+qz.security.setSignatureAlgorithm('SHA512');
+qz.security.setSignaturePromise(function(toSign) {
+  return function(resolve, reject) {
+    fetch('/.netlify/functions/qz-sign', {
+      method: 'POST',
+      cache: 'no-store',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ request: toSign })
+    }).then(async function(response) {
+      if (!response.ok) throw new Error(await response.text());
+      resolve((await response.text()).trim());
+    }).catch(reject);
+  };
+});
+</script>
+<style>
+:root{color-scheme:dark;--bg:#111714;--panel:#1b2420;--olive:#a6a85b;--cream:#f3f0e5;--muted:#aab3a9}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--cream);font:16px system-ui}header{padding:16px 20px;background:#0b100d;color:var(--olive);font-size:24px;font-weight:800;letter-spacing:2px}
+main{display:grid;grid-template-columns:1.2fr 1fr;gap:14px;padding:14px}.panel{background:var(--panel);border:1px solid #354239;border-radius:12px;padding:14px}h2{font-size:18px;margin:0 0 12px}.muted{color:var(--muted);font-size:13px}
+button,input,select,textarea{font:inherit;border:0;border-radius:8px;padding:10px;margin:3px}button{background:#303b32;color:var(--cream);cursor:pointer}button.primary{background:var(--olive);color:#171a10}button:disabled{opacity:.5}
+input,select,textarea{background:#101612;color:var(--cream);border:1px solid #46554a}input{width:100%}.tabs{display:flex;flex-wrap:wrap;gap:5px;margin:10px 0}.tabs button.active{background:var(--olive);color:#171a10}
+.products{display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:7px}.products button{min-height:70px;text-align:left;display:flex;flex-direction:column;justify-content:space-between}.products button.out-of-stock{background:#a83232;color:#fff;cursor:not-allowed;border:1px solid #e16a6a}.products button.out-of-stock .price{color:#fff}.stock-label{font-weight:800;letter-spacing:.5px;color:#fff}.price{color:#d9d89a;font-size:13px}
+.row{display:flex;align-items:center;gap:6px;flex-wrap:wrap}.cartrow{display:grid;grid-template-columns:1fr auto auto;gap:8px;padding:9px 0;border-bottom:1px solid #354239}.total{display:flex;justify-content:space-between;font-size:22px;font-weight:bold;padding:14px 0}
+#auth{max-width:420px;margin:8vh auto}.hidden{display:none!important}.tablebuttons{display:flex;flex-wrap:wrap;gap:5px;margin-bottom:12px}.tablebuttons button.selected{outline:2px solid var(--olive)}.tablebuttons button.busy{background:#85443e}.tablebuttons button.unavailable{background:#85443e;color:#fff}
+@media(max-width:850px){main{grid-template-columns:1fr;padding:8px}}
+</style></head><body>
+<header>ANTAMA POS <span class="muted">· ΜΕΝΕΜΕΝΗ</span></header>
+<section id="auth" class="panel"><h2>Σύνδεση</h2><p class="muted">Χρησιμοποίησε τον ίδιο λογαριασμό σε υπολογιστή και tablet.</p>
+<label>Email</label><input id="email" type="email" autocomplete="username"><label>Κωδικός</label><input id="password" type="password" autocomplete="current-password">
+<div class="row"><button id="login" class="primary">Σύνδεση</button></div><p id="authmsg" class="muted"></p><p id="loadmsg" class="muted"></p></section>
+<main id="app" class="hidden">
+<section class="panel"><div class="row" style="justify-content:space-between"><h2>Τραπέζια</h2><span id="role" class="muted"></span><span id="sync" class="muted">Σύνδεση…</span></div><div id="tables" class="tablebuttons"></div><div class="row hidden" id="adminTableControls"><button id="addtable">+ Προσθήκη τραπεζιού</button><button id="deletetable">Διαγραφή επιλεγμένου</button></div><hr style="border-color:#354239;margin:14px 0"><h2>Κατάλογος</h2><div id="cats" class="tabs"></div><div id="products" class="products"></div>
+<div id="productAdmin" class="hidden" style="border-top:1px solid #354239;margin-top:14px;padding-top:14px">
+<h2>Διαχείριση Προϊόντων</h2>
+<div class="row">
+<input id="pname" placeholder="Όνομα προϊόντος" style="flex:2;min-width:150px">
+<input id="pprice" type="number" min="0" step="0.01" placeholder="Τιμή" style="flex:1;min-width:90px">
+<input id="pbottle" type="number" min="0" step="0.01" placeholder="Τιμή φιάλης (προαιρετικά)" style="flex:1;min-width:130px">
+<select id="pcategory" style="flex:1;min-width:130px"></select>
+<select id="pstation" style="flex:1;min-width:130px" title="Σταθμός εκτύπωσης">
+<option value="kitchen">Κουζίνα</option><option value="grill">Ψησταριά</option><option value="both">Κουζίνα + Ψησταριά</option><option value="none">Χωρίς σταθμό</option>
+</select>
+</div>
+<div class="row"><button id="saveproduct" class="primary">Αποθήκευση προϊόντος</button><button id="cancelproduct" class="hidden">Ακύρωση</button><span id="productmsg" class="muted"></span></div>
+<div id="productManageList"></div>
+</div>
+<div id="adminReports" class="hidden" style="border-top:1px solid #354239;margin-top:16px;padding-top:14px">
+<h2>Ημερήσιες Αναφορές</h2>
+<div id="businessDaySummary" class="muted">Φόρτωση εμπορικής ημέρας…</div>
+<div class="row"><button id="closeBusinessDay" class="primary">Κλείσιμο Ημέρας</button><button id="refreshReports">Ανανέωση Αναφορών</button></div>
+<p id="dayActionMsg" class="muted"></p>
+<h2 style="margin-top:14px">Ιστορικό Ημερών</h2>
+<select id="businessDaySelect" style="width:100%"></select>
+<div id="selectedDaySummary" class="muted"></div>
+<div id="productSalesReport"></div>
+<div class="row" style="margin-top:10px"><button id="printDailyProductReport" class="primary"><span aria-hidden="true">🖨 </span>Εκτύπωση Αναλυτικής Αναφοράς</button></div>
+</div></section>
+<section class="panel"><div class="row"><h2>Παραγγελία</h2><button id="logout" style="margin-left:auto">Έξοδος</button></div><div id="selected" class="muted">Επίλεξε τραπέζι</div><div id="cart"></div><div class="total"><span>Σύνολο</span><span id="total">0,00 €</span></div><label class="muted">Σχόλιο</label><textarea id="note" style="width:100%;min-height:60px"></textarea><div class="row"><button id="save" class="primary">Αποθήκευση & Εκτύπωση</button><button id="reprint">Επανεκτύπωση λογαριασμού</button><button id="testPrint">Δοκιμή 3 εκτυπώσεων</button><button id="close">Κλείσιμο / Πληρωμή</button></div><p id="status" class="muted">Οι παραγγελίες αποθηκεύονται online.</p></section>
+</main>
+<script type="module">
+import {createClient} from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm';
+const db=createClient('https://ijvfwmdnfphfultfgppk.supabase.co','sb_publishable_gG2BZ4gHHF-82wjiZOkCTg_4s8XIofZ');
+const $=id=>document.getElementById(id), euro=n=>Number(n||0).toLocaleString('el-GR',{style:'currency',currency:'EUR'});
+let cats=[],prods=[],tables=[],activeCat=null,tableId=null,cart=[],order=null,channel=null,isAdmin=false,businessDays=[],selectedBusinessDayId=null,savedItems=[],savingOrder=false,selectedDaySales=[];
+// Αυτόματη εκτύπωση απομακρυσμένων παραγγελιών μόνο από τον σταθερό υπολογιστή του καταστήματος.
+const isPrinterHost=window.matchMedia('(min-width: 851px)').matches && (navigator.maxTouchPoints||0)===0;
+const printSnapshots=new Map(), pendingRemotePrints=new Map();
+const say=t=>$('status').textContent=t, esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+async function showSession(session){
+  $('auth').classList.toggle('hidden',!!session);
+  $('app').classList.add('hidden');
+  $('loadmsg').textContent='';
+  if(!session){ if(channel){await db.removeChannel(channel);channel=null;} return; }
+  try {
+    await loadAll();
+    if(cats && tables) $('app').classList.remove('hidden');
+  } catch(e) {
+    $('loadmsg').textContent='Δεν φορτώθηκε η εφαρμογή: '+(e?.message||'Άγνωστο σφάλμα')+'. Η παλιά έκδοση παραμένει διαθέσιμη.';
+    $('auth').classList.remove('hidden');
+  }
+}
+$('login').onclick=async()=>{let {error}=await db.auth.signInWithPassword({email:$('email').value.trim(),password:$('password').value});$('authmsg').textContent=error?.message||'Συνδέθηκες.'};
+$('logout').onclick=async()=>{await db.auth.signOut();if(channel)await db.removeChannel(channel)};
+db.auth.onAuthStateChange((_e,s)=>setTimeout(()=>showSession(s),0));
+const {data:{session}}=await db.auth.getSession();await showSession(session);
+async function loadAll(){
+ const {data:{user},error:authError}=await db.auth.getUser();
+ if(authError||!user) throw new Error('Δεν αναγνωρίστηκε ο συνδεδεμένος χρήστης. Κάνε έξοδο και ξανασυνδέσου.');
+ // Πρώτα ελέγχουμε τον ρόλο του συγκεκριμένου UUID. Το RPC μένει ως εφεδρικός έλεγχος.
+ const roleRow=await db.from('antama_user_roles').select('role').eq('user_id',user.id).maybeSingle();
+ const roleResult=await db.rpc('antama_is_admin');
+ if(roleRow.error && roleResult.error) throw new Error('Αποτυχία αναγνώρισης ρόλου: '+roleRow.error.message+' / '+roleResult.error.message);
+ const directRole=String(roleRow.data?.role||'').trim().toLowerCase();
+ const rpcData=roleResult.data;
+ const rpcAdmin=rpcData===true || rpcData==='true' || rpcData?.antama_is_admin===true;
+ isAdmin=directRole==='admin' || (!roleRow.error && !directRole && rpcAdmin);
+ if(roleRow.error && !roleResult.error) isAdmin=rpcAdmin;
+ $('role').textContent=isAdmin?'ADMIN':'SERVICE';
+ $('adminTableControls').classList.toggle('hidden',!isAdmin);
+ $('productAdmin').classList.toggle('hidden',!isAdmin);
+ $('adminReports').classList.toggle('hidden',!isAdmin);
+ let [a,b,c]=await Promise.all([
+   db.from('categories').select('*').order('sort_order'),
+   db.from('products').select('*').eq('active',true).order('sort_order'),
+   db.from('dining_tables').select('*').order('table_number')
+ ]);
+ for(let r of [a,b,c]) if(r.error) throw new Error(r.error.message);
+ cats=a.data||[];prods=b.data||[];tables=c.data||[];
+ if(isAdmin) await loadBusinessDayReports();
+ if(!activeCat) activeCat=cats[0]?.id;
+ if(!tableId) tableId=tables[0]?.id;
+ render(); await loadOrder();
+ if(channel) await db.removeChannel(channel);
+ if(isPrinterHost) await initializePrintSnapshots();
+ const liveChannel=db.channel('antama-live-'+user.id);
+ liveChannel.on('postgres_changes',{event:'*',schema:'public',table:'orders'},payload=>{refreshTables();if(isPrinterHost && payload?.new?.id) scheduleRemotePrint(payload.new.id)});
+ liveChannel.on('postgres_changes',{event:'*',schema:'public',table:'order_items'},payload=>{if(order&&!savingOrder)loadOrder();if(isPrinterHost){const id=payload?.new?.order_id||payload?.old?.order_id;if(id)scheduleRemotePrint(id)}});
+ liveChannel.on('postgres_changes',{event:'*',schema:'public',table:'dining_tables'},()=>loadAll().catch(e=>say(e.message)));
+ liveChannel.on('postgres_changes',{event:'*',schema:'public',table:'products'},()=>loadAll().catch(e=>say(e.message)));
+ channel=liveChannel;
+ liveChannel.subscribe(s=>$('sync').textContent=s==='SUBSCRIBED'?(isPrinterHost?'Live συγχρονισμός · Αυτόματη εκτύπωση ενεργή':'Live συγχρονισμός'):'Σύνδεση: '+s);
+}
+async function loadBusinessDayReports(){
+ const r=await db.from('antama_business_days').select('*').order('opened_at',{ascending:false});
+ if(r.error) throw new Error('Σφάλμα αναφορών: '+r.error.message);
+ businessDays=r.data||[];
+ const openDay=businessDays.find(d=>d.status==='open');
+ const closedDays=businessDays.filter(d=>d.status==='closed');
+ if(!selectedBusinessDayId) selectedBusinessDayId=openDay?.id||closedDays[0]?.id||null;
+ $('businessDaySummary').innerHTML=openDay
+  ? `<b>Ανοικτή εμπορική ημέρα</b><br>Έναρξη: ${new Date(openDay.opened_at).toLocaleString('el-GR')}<br>Οι νέες παραγγελίες καταχωρίζονται σε αυτή την ημέρα.`
+  : 'Δεν υπάρχει ανοικτή εμπορική ημέρα.';
+ $('closeBusinessDay').disabled=!openDay;
+ $('businessDaySelect').innerHTML=businessDays.map(d=>{
+   const label=d.status==='open'
+    ? `ΑΝΟΙΚΤΗ · ${new Date(d.opened_at).toLocaleString('el-GR')}`
+    : `ΚΛΕΙΣΤΗ · ${new Date(d.opened_at).toLocaleDateString('el-GR')} · Κλείσιμο ${new Date(d.closed_at).toLocaleString('el-GR')}`;
+   return `<option value="${d.id}" ${d.id===selectedBusinessDayId?'selected':''}>${esc(label)}</option>`;
+ }).join('');
+ await loadSelectedDayReport();
+}
+async function loadSelectedDayReport(){
+ const id=$('businessDaySelect').value||selectedBusinessDayId;
+ selectedBusinessDayId=id;
+ if(!id){$('selectedDaySummary').textContent='Δεν υπάρχουν εμπορικές ημέρες.';$('productSalesReport').innerHTML='';return}
+ const day=businessDays.find(d=>d.id===id);
+ if(!day)return;
+ const ordersRes=await db.from('orders').select('id,total,status').eq('business_day_id',id);
+ if(ordersRes.error){$('selectedDaySummary').textContent=ordersRes.error.message;return}
+ const paid=(ordersRes.data||[]).filter(o=>o.status==='paid');
+ const total=paid.reduce((sum,o)=>sum+Number(o.total||0),0);
+ $('selectedDaySummary').innerHTML=`<b>${day.status==='open'?'Τρέχουσα ημέρα':'Κλεισμένη ημέρα'}</b><br>Πληρωμένες παραγγελίες: ${paid.length}<br>Σύνολο εισπράξεων: ${euro(total)}`;
+ const sales=await db.rpc('antama_sales_by_product',{p_business_day_id:id});
+ if(sales.error){selectedDaySales=[];$('productSalesReport').textContent='Σφάλμα αναφοράς προϊόντων: '+sales.error.message;return}
+ selectedDaySales=(sales.data||[]).map(x=>({product_name:String(x.product_name||'Χωρίς όνομα'),quantity:Number(x.quantity||0),sales_total:Number(x.sales_total||0)}));
+ const totalQty=selectedDaySales.reduce((s,x)=>s+x.quantity,0);
+ const totalSales=selectedDaySales.reduce((s,x)=>s+x.sales_total,0);
+ $('productSalesReport').innerHTML='<h3>Πωλήσεις ανά προϊόν</h3>'+
+  (selectedDaySales.map(x=>`<div class="row" style="justify-content:space-between;border-bottom:1px solid #354239;padding:6px 0"><span>${esc(x.product_name)} · ${x.quantity}</span><b>${euro(x.sales_total)}</b></div>`).join('')||'<p class="muted">Δεν υπάρχουν πληρωμένες πωλήσεις.</p>')+
+  (selectedDaySales.length?`<div class="row" style="justify-content:space-between;padding:8px 0;font-weight:800"><span>ΣΥΝΟΛΟ · ${totalQty} τεμάχια</span><b>${euro(totalSales)}</b></div>`:'');
+}
+$('businessDaySelect').onchange=()=>loadSelectedDayReport();
+$('refreshReports').onclick=async()=>{try{await loadBusinessDayReports();$('dayActionMsg').textContent='Οι αναφορές ενημερώθηκαν.'}catch(e){$('dayActionMsg').textContent=e.message}};
+$('closeBusinessDay').onclick=async()=>{
+ if(!isAdmin)return;
+ const openDay=businessDays.find(d=>d.status==='open');
+ if(!openDay){$('dayActionMsg').textContent='Δεν υπάρχει ανοικτή ημέρα.';return}
+ if(!confirm('Να κλείσει η εμπορική ημέρα τώρα και να ξεκινήσει αμέσως η επόμενη;'))return;
+ $('closeBusinessDay').disabled=true;
+ const r=await db.rpc('antama_close_business_day');
+ if(r.error){$('dayActionMsg').textContent='Δεν έγινε κλείσιμο: '+r.error.message;$('closeBusinessDay').disabled=false;return}
+ selectedBusinessDayId=r.data.closed_day_id;
+ await loadBusinessDayReports();
+ $('dayActionMsg').textContent=`Η ημέρα έκλεισε. Εισπράξεις: ${euro(r.data.gross_total)} · Πληρωμένες παραγγελίες: ${r.data.orders_count}. Ξεκίνησε νέα εμπορική ημέρα.`;
+};
+function render(){
+ $('cats').innerHTML=cats.map(c=>`<button data-cat="${c.id}" class="${c.id===activeCat?'active':''}">${esc(c.name)}</button>`).join('');
+ document.querySelectorAll('[data-cat]').forEach(b=>b.onclick=()=>{activeCat=b.dataset.cat;render()});
+ let items=prods.filter(p=>p.category_id===activeCat && p.active!==false);
+ $('products').innerHTML=items.map(p=>p.available===false
+   ? `<button class="out-of-stock" disabled><span>${esc(p.name)}</span><span class="stock-label">ΕΚΤΟΣ</span><span class="price">${euro(p.price)}</span></button>`
+   : `<button data-prod="${p.id}"><span>${esc(p.name)}</span><span class="price">${euro(p.price)}</span></button>`
+ ).join('');
+ document.querySelectorAll('[data-prod]').forEach(b=>b.onclick=()=>add(b.dataset.prod));
+ $('tables').innerHTML=tables.map(t=>`<button data-table="${t.id}" class="${t.id===tableId?'selected':''}">Τραπέζι ${t.table_number}</button>`).join('');
+ document.querySelectorAll('[data-table]').forEach(b=>b.onclick=async()=>{tableId=b.dataset.table;cart=[];order=null;render();await loadOrder()});
+ if(isAdmin){
+   $('pcategory').innerHTML=cats.map(c=>`<option value="${c.id}">${esc(c.name)}</option>`).join('');
+   $('productManageList').innerHTML=prods.filter(p=>p.active!==false).map(p=>`<div class="row" style="justify-content:space-between;border-bottom:1px solid #354239;padding:6px 0"><span>${esc(p.name)} · ${euro(p.price)} · ${p.available===false?'<b style="color:#ff7777">ΕΚΤΟΣ</b>':'ΔΙΑΘΕΣΙΜΟ'} · ${p.print_station==='grill'?'ΨΗΣΤΑΡΙΑ':p.print_station==='both'?'ΚΟΥΖΙΝΑ + ΨΗΣΤΑΡΙΑ':p.print_station==='none'?'ΧΩΡΙΣ ΣΤΑΘΜΟ':'ΚΟΥΖΙΝΑ'}</span><span><button data-editproduct="${p.id}">Επεξεργασία</button><button data-stockproduct="${p.id}">${p.available===false?'Επαναφορά':'Σήμανση ΕΚΤΟΣ'}</button><button data-deleteproduct="${p.id}" style="background:#85443e;color:#fff">Οριστική Διαγραφή</button></span></div>`).join('') || '<p class="muted">Δεν υπάρχουν ενεργά προϊόντα.</p>';
+   document.querySelectorAll('[data-editproduct]').forEach(b=>b.onclick=()=>editProduct(b.dataset.editproduct));
+   document.querySelectorAll('[data-stockproduct]').forEach(b=>b.onclick=()=>toggleProductAvailability(b.dataset.stockproduct));
+   document.querySelectorAll('[data-deleteproduct]').forEach(b=>b.onclick=()=>permanentlyDeleteProduct(b.dataset.deleteproduct));
+ }
+ drawCart()
+}
+let editingProductId=null;
+function resetProductForm(){
+ editingProductId=null;$('pname').value='';$('pprice').value='';$('pbottle').value='';$('pstation').value='kitchen';$('cancelproduct').classList.add('hidden');$('saveproduct').textContent='Αποθήκευση προϊόντος';$('productmsg').textContent='';
+}
+function editProduct(id){
+ const p=prods.find(x=>x.id===id);if(!p||!isAdmin)return;
+ editingProductId=id;$('pname').value=p.name;$('pprice').value=p.price;$('pbottle').value=p.bottle_price??'';$('pcategory').value=p.category_id||'';$('pstation').value=p.print_station||'kitchen';
+ $('cancelproduct').classList.remove('hidden');$('saveproduct').textContent='Αποθήκευση αλλαγών';
+}
+async function permanentlyDeleteProduct(id){
+ if(!isAdmin)return;
+ const p=prods.find(x=>x.id===id);if(!p)return;
+ const ok=confirm(`ΟΡΙΣΤΙΚΗ ΔΙΑΓΡΑΦΗ\n\nΝα διαγραφεί το "${p.name}" από τον ενεργό κατάλογο;\n\nΟι παλιές παραγγελίες και αναφορές θα διατηρηθούν με όνομα και τιμή, αλλά το προϊόν δεν θα υπάρχει πλέον στον κατάλογο.`);
+ if(!ok)return;
+ const typed=prompt(`Για επιβεβαίωση, γράψε ακριβώς το όνομα του προϊόντος:\n${p.name}`);
+ if(typed!==p.name){$('productmsg').textContent='Η διαγραφή ακυρώθηκε. Το όνομα δεν ταίριαζε.';return}
+ const r=await db.rpc('antama_delete_product_keep_history',{p_product_id:id});
+ if(r.error){$('productmsg').textContent='Δεν έγινε διαγραφή: '+r.error.message;return}
+ if(editingProductId===id)resetProductForm();
+ await loadAll();
+ $('productmsg').textContent='Το προϊόν διαγράφηκε από τον κατάλογο. Το ιστορικό πωλήσεων διατηρήθηκε.';
+}
+async function toggleProductAvailability(id){
+ if(!isAdmin)return;
+ const p=prods.find(x=>x.id===id);if(!p)return;
+ const next=p.available===false;
+ const promptText=next
+  ? `Να γίνει ξανά διαθέσιμο το "${p.name}";`
+  : `Να σημειωθεί το "${p.name}" ως ΕΚΤΟΣ; Θα παραμείνει ορατό στον Service αλλά δεν θα μπορεί να παραγγελθεί.`;
+ if(!confirm(promptText))return;
+ const r=await db.from('products').update({available:next}).eq('id',id);
+ if(r.error){$('productmsg').textContent=r.error.message;return}
+ await loadAll();
+ $('productmsg').textContent=next?'Το προϊόν είναι ξανά διαθέσιμο.':'Το προϊόν σημειώθηκε ΕΚΤΟΣ.';
+}
+function add(id){let p=prods.find(x=>x.id===id);if(!p||p.available===false){say('Το προϊόν είναι ΕΚΤΟΣ και δεν μπορεί να παραγγελθεί.');return}let x=cart.find(x=>x.product_id===id);if(x)x.qty++;else cart.push({product_id:p.id,name:p.name,price:Number(p.price),qty:1,print_station:p.print_station||'kitchen'});drawCart()}
+function drawCart(){$('cart').innerHTML=cart.map((x,i)=>`<div class="cartrow"><span>${esc(x.name)}</span><span><button data-dec="${i}">−</button> ${x.qty} <button data-inc="${i}">+</button></span><b>${euro(x.qty*x.price)}</b></div>`).join('')||'<p class="muted">Δεν υπάρχουν προϊόντα.</p>';$('total').textContent=euro(cart.reduce((s,x)=>s+x.qty*x.price,0));$('selected').textContent='Τραπέζι '+(tables.find(t=>t.id===tableId)?.table_number||'—');document.querySelectorAll('[data-dec]').forEach(b=>b.onclick=()=>{let i=+b.dataset.dec;cart[i].qty--;if(cart[i].qty<1)cart.splice(i,1);drawCart()});document.querySelectorAll('[data-inc]').forEach(b=>b.onclick=()=>{cart[+b.dataset.inc].qty++;drawCart()})}
+async function refreshTables(){let {data,error}=await db.from('dining_tables').select('*').order('table_number');if(!error){tables=data;render()}}
+async function loadOrder(){if(!tableId)return;let {data,error}=await db.from('orders').select('*').eq('table_id',tableId).in('status',['open','sent']).order('created_at',{ascending:false}).limit(1);if(error){say(error.message);return}order=data[0]||null;cart=[];savedItems=[];$('note').value=order?.notes||'';if(order){let r=await db.from('order_items').select('*').eq('order_id',order.id);if(r.error){say(r.error.message);return}savedItems=r.data.map(x=>({product_id:x.product_id,name:x.product_name,price:Number(x.unit_price),qty:Number(x.quantity),print_station:prods.find(p=>p.id===x.product_id)?.print_station||'kitchen'}));cart=savedItems.map(x=>({...x}))}drawCart()}
+$('cancelproduct').onclick=resetProductForm;
+$('saveproduct').onclick=async()=>{
+ if(!isAdmin)return;
+ const name=$('pname').value.trim(),price=Number($('pprice').value),bottleRaw=$('pbottle').value.trim(),category_id=$('pcategory').value;
+ if(!name||!Number.isFinite(price)||price<0||!category_id){$('productmsg').textContent='Συμπλήρωσε όνομα, έγκυρη τιμή και κατηγορία.';return}
+ const payload={name,price,bottle_price:bottleRaw===''?null:Number(bottleRaw),category_id,print_station:$('pstation').value,active:true,available:true};
+ if(payload.bottle_price!==null&&(!Number.isFinite(payload.bottle_price)||payload.bottle_price<0)){$('productmsg').textContent='Μη έγκυρη τιμή φιάλης.';return}
+ const r=editingProductId
+  ? await db.from('products').update(payload).eq('id',editingProductId)
+  : await db.from('products').insert({...payload,sort_order:prods.length});
+ if(r.error){$('productmsg').textContent=r.error.message;return}
+ resetProductForm();await loadAll();$('productmsg').textContent='Το προϊόν αποθηκεύτηκε.';
+};
+$('addtable').onclick=async()=>{
+ if(!isAdmin)return;
+ let n=Math.max(0,...tables.map(t=>t.table_number))+1;
+ let r=await db.from('dining_tables').insert({table_number:n,status:'available'}).select().single();
+ if(r.error)say(r.error.message);else{tableId=r.data.id;await loadAll();say('Προστέθηκε τραπέζι '+n)}
+};
+$('deletetable').onclick=async()=>{
+ if(!isAdmin||!tableId)return;
+ const t=tables.find(x=>x.id===tableId); if(!t)return;
+ if(!confirm('Διαγραφή τραπεζιού '+t.table_number+'; Θα ακυρωθεί αν υπάρχει οποιαδήποτε παραγγελία στο ιστορικό.'))return;
+ const chk=await db.from('orders').select('id',{count:'exact',head:true}).eq('table_id',tableId);
+ if(chk.error){say(chk.error.message);return}
+ if((chk.count||0)>0){say('Δεν διαγράφεται: υπάρχουν παραγγελίες στο ιστορικό.');return}
+ const del=await db.from('dining_tables').delete().eq('id',tableId);
+ if(del.error){say(del.error.message);return}
+ tableId=null;await loadAll();say('Το τραπέζι διαγράφηκε.')
+};
+
+const PRINTER_HOST='192.168.1.17', PRINTER_PORT=9100;
+let lastSavedOrderForPrint=false;
+const stationTitle=s=>s==='grill'?'ΨΗΣΤΑΡΙΑ':'ΚΟΥΖΙΝΑ';
+function wrapText(ctx,text,maxWidth){
+ const words=String(text??'').split(/\s+/);let lines=[],line='';
+ for(const word of words){const test=line?line+' '+word:word;if(ctx.measureText(test).width>maxWidth&&line){lines.push(line);line=word}else line=test}
+ if(line)lines.push(line);return lines;
+}
+async function ticketRasterBase64(title,items,withPrices=false){
+ const width=576,margin=24,contentWidth=width-margin*2;
+ const canvas=document.createElement('canvas'),ctx=canvas.getContext('2d');
+ const rows=[];
+ function add(text,font='28px Arial',align='left',gap=8,bold=false){rows.push({text,font,align,gap,bold})}
+ add('ANTAMA POS','bold 48px Arial','center',14);
+ add(title,'bold 44px Arial','center',14);
+ add('--------------------------------','28px monospace','center',12);
+ const tableNo=tables.find(t=>t.id===tableId)?.table_number||'—';
+ add('Τραπέζι '+tableNo,'bold 42px Arial','left',10);
+ const printedAt=new Intl.DateTimeFormat('el-GR',{timeZone:'Europe/Athens',day:'2-digit',month:'2-digit',year:'numeric',hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false}).format(new Date());
+ add('Εκτύπωση: '+printedAt,'bold 28px Arial','left',10);
+ if($('note').value.trim()){
+   add('Σχόλιο:','bold 38px Arial','left',6);
+   for(const line of wrapText(ctx,$('note').value.trim(),contentWidth)) add(line,'36px Arial','left',6);
+ }
+ add('--------------------------------','28px monospace','center',12);
+ let sum=0;
+ for(const item of items){
+   ctx.font='bold 42px Arial';const nameLines=wrapText(ctx,`${item.qty} x ${item.name}` ,contentWidth);
+   for(const line of nameLines)add(line,'bold 42px Arial','left',10);
+   if(withPrices){const lineTotal=item.qty*item.price;sum+=lineTotal;add(`${euro(item.price)}  =  ${euro(lineTotal)}`,'36px Arial','right',12)}
+ }
+ if(withPrices){add('--------------------------------','28px monospace','center',12);add('ΣΥΝΟΛΟ: '+euro(sum),'bold 44px Arial','right',20)}
+ const top=22,bottom=28;let y=top;
+ for(const row of rows){ctx.font=row.font;const lines=wrapText(ctx,row.text,contentWidth);y+=lines.length*(parseInt(row.font.match(/(\d+)px/)[1])+9)+row.gap}
+ canvas.width=width;canvas.height=y+bottom;
+ ctx.fillStyle='#fff';ctx.fillRect(0,0,width,canvas.height);ctx.fillStyle='#000';y=top;
+ for(const row of rows){ctx.font=row.font;ctx.textBaseline='top';const lines=wrapText(ctx,row.text,contentWidth);const lineHeight=parseInt(row.font.match(/(\d+)px/)[1])+9;
+   for(const line of lines){let x=margin;if(row.align==='center')x=(width-ctx.measureText(line).width)/2;else if(row.align==='right')x=width-margin-ctx.measureText(line).width;ctx.fillText(line,x,y);y+=lineHeight}y+=row.gap}
+ const img=ctx.getImageData(0,0,width,canvas.height).data;
+ const bytesPerRow=Math.ceil(width/8),height=canvas.height;
+ const out=[0x1b,0x40,0x1d,0x76,0x30,0x00,bytesPerRow&255,(bytesPerRow>>8)&255,height&255,(height>>8)&255];
+ for(let yy=0;yy<height;yy++)for(let bx=0;bx<bytesPerRow;bx++){let value=0;for(let bit=0;bit<8;bit++){const xx=bx*8+bit;if(xx<width){const i=(yy*width+xx)*4;const lum=(img[i]*299+img[i+1]*587+img[i+2]*114)/1000;if(lum<180)value|=(0x80>>bit)}}out.push(value)}
+ out.push(0x0a,0x0a,0x0a,0x1d,0x56,0x01);
+ let binary='';for(let i=0;i<out.length;i+=0x8000)binary+=String.fromCharCode(...out.slice(i,i+0x8000));
+ return btoa(binary);
+}
+async function initializePrintSnapshots(){
+ const {data:openOrders,error}=await db.from('orders').select('id').in('status',['open','sent']);
+ if(error) throw error;
+ printSnapshots.clear();
+ for(const row of (openOrders||[])){
+   const {data,error:itemError}=await db.from('order_items').select('product_id,product_name,quantity').eq('order_id',row.id);
+   if(itemError) throw itemError;
+   const snapshot=new Map();
+   for(const item of (data||[])){const key=item.product_id||item.product_name;snapshot.set(key,(snapshot.get(key)||0)+Number(item.quantity||0));}
+   printSnapshots.set(row.id,snapshot);
+ }
+}
+function scheduleRemotePrint(orderId){
+ if(!isPrinterHost)return;
+ const old=pendingRemotePrints.get(orderId);if(old)clearTimeout(old);
+ pendingRemotePrints.set(orderId,setTimeout(()=>processRemoteOrder(orderId).catch(e=>say('Αυτόματη εκτύπωση: '+(e?.message||String(e)))),1400));
+}
+async function processRemoteOrder(orderId){
+ pendingRemotePrints.delete(orderId);
+ const {data:ord,error}=await db.from('orders').select('id,status,table_id').eq('id',orderId).maybeSingle();
+ if(error)throw error;
+ if(!ord || !['open','sent'].includes(ord.status))return;
+ const {data:rows,error:itemError}=await db.from('order_items').select('product_id,product_name,unit_price,quantity').eq('order_id',orderId);
+ if(itemError)throw itemError;
+ const previous=printSnapshots.get(orderId);
+ const current=new Map();
+ for(const row of (rows||[])){const key=row.product_id||row.product_name;current.set(key,(current.get(key)||0)+Number(row.quantity||0));}
+ const added=[];
+ for(const row of (rows||[])){
+   const key=row.product_id||row.product_name;
+   const qty=Math.max(0,Number(row.quantity||0)-(previous?.get(key)||0));
+   if(qty>0){const product=prods.find(p=>p.id===row.product_id);added.push({product_id:row.product_id,name:row.product_name,price:Number(row.unit_price),qty,print_station:product?.print_station||'kitchen'});}
+ }
+ printSnapshots.set(orderId,current);
+ if(!added.length)return;
+ const tableNo=tables.find(t=>t.id===ord.table_id)?.table_number||'—';
+ say(`Νέα προσθήκη από κινητό · Τραπέζι ${tableNo} · Εκτύπωση…`);
+ const count=await printNewItems(added,previous===undefined);
+ say(`Τραπέζι ${tableNo}: εκτυπώθηκαν ${count} δελτία νέων προϊόντων από το κινητό.`);
+}
+async function ensureQZ(){
+ if(!window.qz) throw new Error('Δεν φορτώθηκε το QZ Tray. Έλεγξε τη σύνδεση internet.');
+ if(!qz.websocket.isActive()) await qz.websocket.connect();
+}
+async function sendRasterTicket(config,title,items,withPrices=false){
+ const base64=await ticketRasterBase64(title,items,withPrices);
+ await qz.print(config,[{type:'raw',format:'command',flavor:'base64',data:base64}]);
+}
+
+async function dailyReportRasterBase64(day,sales){
+ const width=576,margin=24,contentWidth=width-margin*2;
+ const canvas=document.createElement('canvas'),ctx=canvas.getContext('2d');
+ const rows=[];
+ function add(text,font='28px Arial',align='left',gap=8){rows.push({text,font,align,gap})}
+ const opened=day?.opened_at?new Date(day.opened_at):new Date();
+ const printedAt=new Intl.DateTimeFormat('el-GR',{timeZone:'Europe/Athens',day:'2-digit',month:'2-digit',year:'numeric',hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false}).format(new Date());
+ add('ANTAMA POS','bold 46px Arial','center',12);
+ add('ΑΝΑΛΥΤΙΚΗ ΗΜΕΡΗΣΙΑ ΑΝΑΦΟΡΑ','bold 34px Arial','center',12);
+ add('Ημέρα: '+new Intl.DateTimeFormat('el-GR',{timeZone:'Europe/Athens',day:'2-digit',month:'2-digit',year:'numeric'}).format(opened),'bold 28px Arial','left',8);
+ add('Εκτύπωση: '+printedAt,'26px Arial','left',12);
+ add('--------------------------------','26px monospace','center',10);
+ add('ΠΡΟΪΟΝ                         ΤΕΜ.       ΑΞΙΑ','bold 22px Arial','left',8);
+ add('--------------------------------','26px monospace','center',8);
+ let totalQty=0,totalSales=0;
+ for(const item of sales){
+   totalQty+=Number(item.quantity||0);totalSales+=Number(item.sales_total||0);
+   const name=String(item.product_name||'Χωρίς όνομα');
+   const lines=wrapText(ctx,name,contentWidth-170);
+   add(lines[0]||name,'bold 28px Arial','left',4);
+   if(lines.length>1) for(const line of lines.slice(1)) add(line,'26px Arial','left',2);
+   add(`${Number(item.quantity||0)} τεμ.    ${euro(item.sales_total)}`,'26px Arial','right',8);
+ }
+ if(!sales.length)add('Δεν υπάρχουν πληρωμένες πωλήσεις.','26px Arial','left',12);
+ add('--------------------------------','26px monospace','center',10);
+ add('ΣΥΝΟΛΟ ΤΕΜΑΧΙΩΝ: '+totalQty,'bold 30px Arial','left',8);
+ add('ΣΥΝΟΛΙΚΗ ΑΞΙΑ: '+euro(totalSales),'bold 34px Arial','left',18);
+ let y=20;
+ for(const row of rows){ctx.font=row.font;const lines=wrapText(ctx,row.text,contentWidth);y+=lines.length*(parseInt(row.font.match(/(\d+)px/)[1])+8)+row.gap}
+ canvas.width=width;canvas.height=y+26;
+ ctx.fillStyle='#fff';ctx.fillRect(0,0,width,canvas.height);ctx.fillStyle='#000';y=20;
+ for(const row of rows){ctx.font=row.font;ctx.textBaseline='top';const lines=wrapText(ctx,row.text,contentWidth);const lineHeight=parseInt(row.font.match(/(\d+)px/)[1])+8;
+   for(const line of lines){let x=margin;if(row.align==='center')x=(width-ctx.measureText(line).width)/2;else if(row.align==='right')x=width-margin-ctx.measureText(line).width;ctx.fillText(line,x,y);y+=lineHeight}y+=row.gap}
+ const img=ctx.getImageData(0,0,width,canvas.height).data,bytesPerRow=Math.ceil(width/8),height=canvas.height;
+ const out=[0x1b,0x40,0x1d,0x76,0x30,0x00,bytesPerRow&255,(bytesPerRow>>8)&255,height&255,(height>>8)&255];
+ for(let yy=0;yy<height;yy++)for(let bx=0;bx<bytesPerRow;bx++){let value=0;for(let bit=0;bit<8;bit++){const xx=bx*8+bit;if(xx<width){const i=(yy*width+xx)*4;const lum=(img[i]*299+img[i+1]*587+img[i+2]*114)/1000;if(lum<180)value|=(0x80>>bit)}}out.push(value)}
+ out.push(0x0a,0x0a,0x0a,0x1d,0x56,0x01);
+ let binary='';for(let i=0;i<out.length;i+=0x8000)binary+=String.fromCharCode(...out.slice(i,i+0x8000));
+ return btoa(binary);
+}
+$('printDailyProductReport').onclick=async()=>{
+ const btn=$('printDailyProductReport');btn.disabled=true;
+ try{
+   const id=$('businessDaySelect').value||selectedBusinessDayId;
+   const day=businessDays.find(d=>d.id===id);
+   if(!day)throw new Error('Δεν έχει επιλεγεί εμπορική ημέρα.');
+   // Refresh the selected day's report immediately before printing.
+   await loadSelectedDayReport();
+   await ensureQZ();
+   const config=qz.configs.create({host:PRINTER_HOST,port:PRINTER_PORT});
+   const base64=await dailyReportRasterBase64(day,selectedDaySales);
+   await qz.print(config,[{type:'raw',format:'command',flavor:'base64',data:base64}]);
+   $('dayActionMsg').textContent='Η αναλυτική αναφορά προϊόντων στάλθηκε στον εκτυπωτή.';
+ }catch(e){$('dayActionMsg').textContent='Αποτυχία εκτύπωσης αναφοράς: '+(e?.message||String(e))}
+ finally{btn.disabled=false}
+};
+async function printNewItems(items,isNewOrder){
+ if(!items.length) return 0;
+ await ensureQZ();
+ const config=qz.configs.create({host:PRINTER_HOST,port:PRINTER_PORT});
+ const kitchen=items.filter(x=>['kitchen','both',undefined,null,''].includes(x.print_station));
+ const grill=items.filter(x=>['grill','both'].includes(x.print_station));
+ const jobs=[];
+ if(kitchen.length) jobs.push([isNewOrder?'ΚΟΥΖΙΝΑ':'ΠΡΟΣΘΗΚΗ · ΚΟΥΖΙΝΑ',kitchen,false]);
+ if(grill.length) jobs.push([isNewOrder?'ΨΗΣΤΑΡΙΑ':'ΠΡΟΣΘΗΚΗ · ΨΗΣΤΑΡΙΑ',grill,false]);
+ jobs.push([isNewOrder?'ΤΑΜΕΙΟ':'ΠΡΟΣΘΗΚΗ · ΤΑΜΕΙΟ',items,true]);
+ for(const [title,jobItems,withPrices] of jobs) await sendRasterTicket(config,title,jobItems,withPrices);
+ return jobs.length;
+}
+async function printFullBillCashier(){
+ if(!cart.length) throw new Error('Δεν υπάρχουν προϊόντα για εκτύπωση.');
+ await ensureQZ();
+ const config=qz.configs.create({host:PRINTER_HOST,port:PRINTER_PORT});
+ await sendRasterTicket(config,'ΑΝΤΙΓΡΑΦΟ ΛΟΓΑΡΙΑΣΜΟΥ · ΤΑΜΕΙΟ',cart,true);
+ return 1;
+}
+async function saveOrderToDatabase(){
+ if(!tableId||!cart.length) throw new Error('Επίλεξε τραπέζι και πρόσθεσε προϊόντα.');
+ const isNewOrder=!order;
+ const previous=new Map(savedItems.filter(x=>x.product_id).map(x=>[x.product_id,x.qty]));
+ const addedItems=cart.map(x=>({...x,qty:Math.max(0,x.qty-(previous.get(x.product_id)||0))})).filter(x=>x.qty>0);
+ let total=cart.reduce((s,x)=>s+x.qty*x.price,0),payload={table_id:tableId,status:'sent',notes:$('note').value,total,updated_at:new Date().toISOString()},id=order?.id;
+ savingOrder=true;
+ try{
+   if(id){let r=await db.from('orders').update(payload).eq('id',id);if(r.error)throw r.error;let d=await db.from('order_items').delete().eq('order_id',id);if(d.error)throw d.error}
+   else{let r=await db.from('orders').insert(payload).select().single();if(r.error)throw r.error;id=r.data.id;order=r.data}
+   let ins=await db.from('order_items').insert(cart.map(x=>({order_id:id,product_id:x.product_id,product_name:x.name,unit_price:x.price,quantity:x.qty})));if(ins.error)throw ins.error;
+   if(isPrinterHost){const snap=new Map();for(const x of cart){const key=x.product_id||x.name;snap.set(key,(snap.get(key)||0)+Number(x.qty||0));}printSnapshots.set(id,snap);}
+   await loadOrder();
+ } finally { savingOrder=false; }
+ return {addedItems,isNewOrder};
+}
+
+$('save').onclick=async()=>{
+ $('save').disabled=true;
+ try{
+   const {addedItems,isNewOrder}=await saveOrderToDatabase();
+   if(!addedItems.length){say('Η παραγγελία αποθηκεύτηκε. Δεν υπάρχουν νέες ποσότητες για εκτύπωση.');return}
+   say('Η παραγγελία αποθηκεύτηκε. Εκτύπωση νέων προϊόντων…');
+   const count=await printNewItems(addedItems,isNewOrder);
+   say(`Η παραγγελία αποθηκεύτηκε και στάλθηκαν ${count} δελτία μόνο για τα νέα προϊόντα.`);
+ }catch(e){
+   say('Η παραγγελία μπορεί να έχει αποθηκευτεί, αλλά η εκτύπωση δεν ολοκληρώθηκε: '+(e?.message||String(e))+'. Χρησιμοποίησε «Επανεκτύπωση λογαριασμού» για το πλήρες αντίγραφο στο ταμείο.');
+ }finally{$('save').disabled=false}
+};
+
+$('testPrint').onclick=async()=>{
+ $('testPrint').disabled=true;
+ try{
+   await ensureQZ();
+   const config=qz.configs.create({host:PRINTER_HOST,port:PRINTER_PORT});
+   const sample=[{name:'Δοκιμαστικό προϊόν κουζίνας',qty:1,price:1.00},{name:'Δοκιμαστικό προϊόν ψησταριάς',qty:2,price:2.00}];
+   const jobs=[['ΚΟΥΖΙΝΑ',[sample[0]],false],['ΨΗΣΤΑΡΙΑ',[sample[1]],false],['ΤΑΜΕΙΟ',sample,true]];
+   for(const [title,items,withPrices] of jobs) await sendRasterTicket(config,title,items,withPrices);
+   say('Στάλθηκαν 3 δοκιμαστικές εκτυπώσεις με ελληνική γραμματοσειρά και μεγαλύτερα γράμματα. Δεν δημιουργήθηκε παραγγελία.');
+ }catch(e){say('Αποτυχία δοκιμαστικής εκτύπωσης: '+(e?.message||String(e)))}
+ finally{$('testPrint').disabled=false}
+};
+
+$('reprint').onclick=async()=>{
+ $('reprint').disabled=true;
+ try{
+   await printFullBillCashier();
+   say('Εκτυπώθηκε ο πλήρης λογαριασμός μόνο στο ταμείο.');
+ }catch(e){say('Αποτυχία επανεκτύπωσης λογαριασμού: '+(e?.message||String(e)))}
+ finally{$('reprint').disabled=false}
+};
+$('close').onclick=async()=>{if(!order){say('Δεν υπάρχει αποθηκευμένη παραγγελία.');return}if(!confirm('Κλείσιμο και πληρωμή;'))return;let r=await db.from('orders').update({status:'paid',updated_at:new Date().toISOString()}).eq('id',order.id);if(r.error){say(r.error.message);return}order=null;cart=[];$('note').value='';drawCart();say('Το τραπέζι έκλεισε.');if(isAdmin)loadBusinessDayReports()}
+</script></body></html>
