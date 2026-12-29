@@ -61,6 +61,7 @@ export default async (request) => {
 
   try {
     const privateKey = decodePrivateKey(rawKey);
+    return new Response('KEY_TYPE=' + privateKey.asymmetricKeyType, { status: 200 });
     const signer = createSign('RSA-SHA512');
 
     signer.update(message, 'utf8');
