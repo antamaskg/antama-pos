@@ -1,45 +1,52 @@
 
 import { createPrivateKey, createSign } from 'node:crypto';
 
-function decodePrivateKey(raw) {
+function loadPrivateKey(raw) {
   let value = String(raw ?? '').trim();
+
   if (!value) throw new Error('QZ_PRIVATE_KEY is empty');
 
-  if (
-    (value.startsWith('"') && value.endsWith('"')) ||
-    (value.startsWith("'") && value.endsWith("'"))
-  ) {
-    value = value.slice(1, -1).trim();
-  }
-
   value = value
+    .replace(/^["']|["']$/g, '')
     .replace(/\\r\\n/g, '\n')
     .replace(/\\n/g, '\n')
-    .replace(/\\r/g, '\n')
+    .replace(/\r\n/g, '\n')
     .trim();
 
-  if (!value.includes('-----BEGIN')) {
-    const decoded = Buffer.from(value, 'base64').toString('utf8').trim();
-    if (decoded.includes('-----BEGIN')) value = decoded;
+  if (value.includes('BEGIN ENCRYPTED PRIVATE KEY')) {
+    throw new Error('The private key is encrypted');
   }
 
-  if (value.includes('-----BEGIN ENCRYPTED PRIVATE KEY-----')) {
-    throw new Error('QZ_PRIVATE_KEY is encrypted');
-  }
-
-  if (value.includes('-----BEGIN')) {
+  // First try the complete PEM key.
+  try {
     return createPrivateKey({ key: value, format: 'pem' });
+  } catch (_) {
+    // If PEM decoding fails, try the decoded DER formats below.
   }
 
-  const der = Buffer.from(value.replace(/\s+/g, ''), 'base64');
+  // Extract the Base64 body, whether or not PEM headers are present.
+  const body = value
+    .replace(/-----BEGIN [^-]+-----/g, '')
+    .replace(/-----END [^-]+-----/g, '')
+    .replace(/\s+/g, '');
 
-  for (const type of ['pkcs8', 'pkcs1']) {
+  const der = Buffer.from(body, 'base64');
+
+  if (!der.length) throw new Error('Private key could not be decoded');
+
+  for (const type of ['pkcs8', 'pkcs1', 'sec1']) {
     try {
-      return createPrivateKey({ key: der, format: 'der', type });
-    } catch {}
+      return createPrivateKey({
+        key: der,
+        format: 'der',
+        type
+      });
+    } catch (_) {
+      // Try the next supported DER format.
+    }
   }
 
-  throw new Error('QZ_PRIVATE_KEY format is unsupported');
+  throw new Error('Unsupported private key format. Check the QZ_PRIVATE_KEY value.');
 }
 
 export default async (request) => {
@@ -48,22 +55,23 @@ export default async (request) => {
   }
 
   const rawKey = process.env.QZ_PRIVATE_KEY;
-
   if (!rawKey) {
     return new Response('QZ_PRIVATE_KEY is not configured', { status: 500 });
   }
 
   const message = await request.text();
-
   if (!message) {
     return new Response('Empty signing request', { status: 400 });
   }
 
   try {
-    const privateKey = decodePrivateKey(rawKey);
-    return new Response('KEY_TYPE=' + privateKey.asymmetricKeyType, { status: 200 });
-    const signer = createSign('RSA-SHA512');
+    const privateKey = loadPrivateKey(rawKey);
 
+    if (privateKey.asymmetricKeyType !== 'rsa') {
+      throw new Error('QZ signing requires an RSA private key');
+    }
+
+    const signer = createSign('RSA-SHA512');
     signer.update(message, 'utf8');
     signer.end();
 
@@ -78,7 +86,7 @@ export default async (request) => {
     });
   } catch (error) {
     return new Response(
-      'Signing failed: ' + (error?.message || 'invalid private key'),
+      'Signing failed: ' + (error?.message || 'Invalid private key'),
       { status: 500 }
     );
   }
